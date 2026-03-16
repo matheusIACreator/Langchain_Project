@@ -23,6 +23,7 @@ from config.settings import (
     DEVICE,
     DEBUG,
 )
+from src.utils.language_detector import detect_user_language, get_language_name  # ← ADICIONAR
 from src.vectorstore import MultiCollectionVectorStore
 from src.memory.conversation_memory import GalileuConversationMemory
 from src.retrieval.topic_router import TopicRouter
@@ -204,10 +205,13 @@ class MultiFigureRAGChain:
 
     def _generate_answer(self, query: str, context: str, chat_history: str) -> str:
         """Gera resposta usando o LLM."""
+        lang_code = detect_user_language(query)         # Detecta o idioma da query
+        lang_name = get_language_name(lang_code)        # Obtém o nome do idioma
         prompt = RAG_PROMPT.format(
             context=context,
             chat_history=chat_history,
             question=query,
+            detected_language=lang_name  # <-- explícito no prompt
         )
 
         if DEBUG:

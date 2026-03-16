@@ -14,6 +14,8 @@ from langchain_huggingface import HuggingFacePipeline
 from langchain_core.documents import Document
 from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
 import torch    
+from src.utils.language_detector import detect_user_language, get_language_name
+
 
 from config.settings import (
     MODEL_NAME,
@@ -230,10 +232,14 @@ class GalileuRAGChain:
             Resposta gerada
         """
         # Montar prompt
+        lang_code = detect_user_language(query)
+        lang_name = get_language_name(lang_code)
+
         prompt = RAG_PROMPT.format(
             context=context,
             chat_history=chat_history,
-            question=query
+            question=query,
+            detected_language=lang_name  # <-- explícito no prompt
         )
         
         if DEBUG:

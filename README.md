@@ -15,7 +15,7 @@
 
 ## 🌐 Demo
 
-- **Frontend**: [science-chat.vercel.app](https://science-chat.vercel.app) *(Next.js — Vercel)*
+- **Frontend**: [science-chat.vercel.app](https://langchain-project-nine.vercel.app/) *(Next.js — Vercel)*
 - **API**: [shinigami4242557-science-chat-api.hf.space](https://shinigami4242557-science-chat-api.hf.space) *(FastAPI — HuggingFace Spaces)*
 
 ---

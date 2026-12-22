@@ -101,3 +101,5 @@ dmypy.json
 
 # Ruff
 .ruff_cache/
+data/checkpoints/
+*.sqlite3-*

@@ -30,7 +30,6 @@ export function ChatWindow() {
   const [messages, setMessages] = useState<Message[]>([WELCOME_MESSAGE]);
   const [isLoading, setIsLoading] = useState(false);
   const [sessionId, setSessionId] = useState<string | undefined>(undefined);
-  const [error, setError] = useState<string | null>(null);
 
   const bottomRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
@@ -47,7 +46,6 @@ export function ChatWindow() {
     const userMsg: Message = { id: generateId(), role: "user", content: text };
     setMessages((prev) => [...prev, userMsg]);
     setIsLoading(true);
-    setError(null);
 
     try {
       const response = await sendMessage(text, sessionId);
@@ -71,7 +69,6 @@ export function ChatWindow() {
       setMessages((prev) => [...prev, assistantMsg]);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Erro desconhecido";
-      setError(msg);
 
       // Adiciona mensagem de erro inline
       setMessages((prev) => [

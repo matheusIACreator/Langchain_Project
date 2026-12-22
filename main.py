@@ -153,7 +153,7 @@ def chat_response(message: str, history: List[Tuple[str, str]]) -> str:
         return f"❌ Sistema não inicializado.\n\n{msg}"
 
     try:
-        response = rag_chain.chat(message)
+        response = rag_chain.query(message, history=history or [])["answer"]
         return response
     except Exception as e:
         error_msg = f"❌ Erro ao processar sua pergunta: {str(e)}"
@@ -311,8 +311,9 @@ def create_interface() -> gr.Blocks:
 **Como funciona:**
 1. Sua pergunta é analisada pelo **Topic Router**, que identifica quais figuras e experts são relevantes.
 2. O **Hybrid Retriever** busca os trechos mais relevantes nas collections ChromaDB (busca semântica + BM25).
-3. O **LLM** (`{MODEL_NAME}`) gera uma resposta contextualizada com base nos documentos recuperados.
-4. A **memória conversacional** mantém o contexto ao longo da conversa.
+3. O **LangGraph** avalia os trechos e pode repetir a busca uma vez com uma consulta reformulada.
+4. O **LLM** (`{MODEL_NAME}`) gera uma resposta contextualizada com base nos documentos recuperados.
+5. A **memória conversacional** mantém o contexto ao longo da conversa.
 
 **Você pode:**
 - Perguntar sobre uma figura específica: *"Quem foi Newton?"*

@@ -15,6 +15,7 @@ load_dotenv()
 # ===== PATHS =====
 BASE_DIR = Path(__file__).resolve().parent.parent
 DATA_DIR = BASE_DIR / "data"
+CHECKPOINT_DB = Path(os.getenv("GALILEU_CHECKPOINT_DB") or DATA_DIR / "checkpoints" / "galileu.sqlite3")
 RAW_DATA_DIR = DATA_DIR / "raw"
 PROCESSED_DATA_DIR = DATA_DIR / "processed"
 CHUNKS_DIR = PROCESSED_DATA_DIR / "chunks"

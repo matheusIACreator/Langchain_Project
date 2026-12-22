@@ -61,6 +61,8 @@ class ChatResponse(BaseModel):
     routing: RoutingInfo
     source_documents: List[SourceDocument]
     is_greeting: bool
+    status: str
+    retrieval_attempts: int
     latency_ms: float
 
 
@@ -113,30 +115,11 @@ class AppState:
 
     def __init__(self):
         self.chain: Optional[MultiFigureRAGChain] = None
-        # Cada sessão tem a sua própria instância de memória
-        # Por simplicidade, usamos a chain global e gerimos sessões via dicionário
-        self.sessions: Dict[str, Dict] = {}
         self.start_time: float = time.time()
 
-    def get_or_create_session(self, session_id: Optional[str]) -> str:
-        """Retorna session_id existente ou cria um novo."""
-        if not session_id or session_id not in self.sessions:
-            session_id = session_id or str(uuid.uuid4())
-            self.sessions[session_id] = {
-                "created_at": time.time(),
-                "message_count": 0,
-            }
-        return session_id
-
-    def increment_session(self, session_id: str):
-        if session_id in self.sessions:
-            self.sessions[session_id]["message_count"] += 1
-
-    def delete_session(self, session_id: str) -> bool:
-        if session_id in self.sessions:
-            del self.sessions[session_id]
-            return True
-        return False
+    @property
+    def active_sessions(self) -> int:
+        return len(self.chain.sessions.session_ids()) if self.chain else 0
 
     @property
     def uptime(self) -> float:
@@ -161,10 +144,11 @@ async def lifespan(app: FastAPI):
         print(f"❌ Erro ao carregar chain: {e}")
         raise
 
-    yield  # API está a correr
-
-    print("🛑 A encerrar API...")
-    state.chain = None
+    try:
+        yield
+    finally:
+        state.chain.close()
+        state.chain = None
 
 
 # ══════════════════════════════════════════════════════
@@ -225,7 +209,7 @@ async def health_check():
         status="ok" if chain_ok else "loading",
         model_loaded=chain_ok,
         vectorstore_ready=vs_ok,
-        active_sessions=len(state.sessions),
+        active_sessions=state.active_sessions,
         uptime_seconds=round(state.uptime, 2),
     )
 
@@ -276,16 +260,15 @@ async def list_figures():
 async def chat(request: ChatRequest):
     _require_chain()
 
-    session_id = state.get_or_create_session(request.session_id)
+    session_id = request.session_id or str(uuid.uuid4())
     start = time.time()
 
     try:
-        result = state.chain.query(request.message)
+        result = state.chain.query(request.message, session_id=session_id)
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Erro ao processar query: {str(e)}")
 
     latency = (time.time() - start) * 1000
-    state.increment_session(session_id)
 
     # Cumprimentos não têm routing nem collections
     is_greeting = result.get("is_greeting", False)
@@ -306,6 +289,8 @@ async def chat(request: ChatRequest):
         routing=routing,
         source_documents=_format_source_documents(result.get("source_documents", [])),
         is_greeting=is_greeting,
+        status=result["status"],
+        retrieval_attempts=result["retrieval_attempts"],
         latency_ms=round(latency, 2),
     )
 
@@ -317,11 +302,7 @@ async def clear_conversation(session_id: str):
     """
     _require_chain()
 
-    deleted = state.delete_session(session_id)
-
-    if deleted:
-        # Limpar também a memória interna da chain
-        state.chain.clear_conversation()
+    deleted = state.chain.clear_conversation(session_id)
 
     return ConversationDeleteResponse(
         session_id=session_id,
@@ -345,6 +326,6 @@ async def get_stats():
         router=chain_stats.get("router", {}),
         memory=chain_stats.get("memory", {}),
         hybrid_retriever=chain_stats.get("hybrid_retriever", {}),
-        active_sessions=len(state.sessions),
+        active_sessions=state.active_sessions,
         uptime_seconds=round(state.uptime, 2),
     )

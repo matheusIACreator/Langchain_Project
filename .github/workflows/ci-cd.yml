@@ -1,0 +1,76 @@
+name: Galileu CI/CD
+
+on:
+  push:
+    branches: ['**']
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Validate backend and startup script
+        run: |
+          python -m compileall -q api.py main.py config src -x 'src/frontend'
+          bash -n startup.sh
+      - name: Run offline routing, graph and API tests
+        run: |
+          python -m pip install -r requirements-ci.txt
+          python -m pytest -q tests/test_corrective_rag.py tests/test_e2e.py::TestTopicRouter
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: src/frontend/science-chat
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: src/frontend/science-chat/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run build
+
+  deploy-space:
+    needs: [backend, frontend]
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository_id == '1107983970'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: galileu-space-production
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.11'
+      - name: Prepare tracked backend files and preserve Space metadata
+        run: |
+          python -m pip install huggingface_hub==2.8.0
+          mkdir "$RUNNER_TEMP/space"
+          git archive HEAD Dockerfile .dockerignore startup.sh requirements.txt api.py config data/raw src ':!src/frontend' | tar -x -C "$RUNNER_TEMP/space"
+      - name: Publish backend via Hugging Face Trusted Publishing
+        env:
+          HF_OIDC_RESOURCE: spaces/Shinigami4242557/science-chat-api
+        run: |
+          hf upload Shinigami4242557/science-chat-api "$RUNNER_TEMP/space" . --repo-type space --commit-message "Deploy Galileu from $GITHUB_SHA"

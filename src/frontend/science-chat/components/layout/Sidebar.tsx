@@ -56,10 +56,10 @@ export function Sidebar() {
                     Exemplos
                 </p>
                 <ul className="flex flex-col gap-1.5 text-xs text-slate-400">
-                    <li>• "Quando Newton nasceu?"</li>
-                    <li>• "Compare Newton e Einstein"</li>
-                    <li>• "Galileu e a Inquisição"</li>
-                    <li>• "Einstein e o Nobel"</li>
+                    <li>• &quot;Quando Newton nasceu?&quot;</li>
+                    <li>• &quot;Compare Newton e Einstein&quot;</li>
+                    <li>• &quot;Galileu e a Inquisição&quot;</li>
+                    <li>• &quot;Einstein e o Nobel&quot;</li>
                 </ul>
             </div>
         </aside>

@@ -268,19 +268,23 @@ NEXT_PUBLIC_API_URL=http://localhost:8000
 
 ## 🌍 Deploy
 
-### Backend — HuggingFace Spaces
+### GitHub Actions e Hugging Face Spaces
 
-O backend roda em container Docker com CPU básica. No primeiro startup, o vector store é criado automaticamente via `startup.sh`.
+O [workflow de CI/CD](.github/workflows/ci-cd.yml) valida pushes e PRs para a `main`. O backend usa Python 3.11, verifica a sintaxe do código e do script de inicialização e executa os testes offline do roteador, grafo e API. O frontend usa Node 24, `npm ci`, lint e build de produção. A Vercel continua responsável pela publicação do frontend de forma independente.
 
-```bash
-git remote add space https://huggingface.co/spaces/Shinigami4242557/science-chat-api
-git push space main
-```
+Após os dois jobs passarem em um push para `main`, o job `deploy-space` envia os arquivos versionados do backend ao [Space](https://huggingface.co/spaces/Shinigami4242557/science-chat-api). O upload preserva o README com os metadados Docker do Space e não remove arquivos antigos. O Space executa o build após receber o código.
 
-Variável necessária no Space (Settings → Secrets):
-```
-HF_TOKEN=seu_token_aqui
-```
+Apenas o job de publicação recebe `id-token: write`. O [Trusted Publisher](https://huggingface.co/docs/hub/trusted-publishers) do Space aceita o emissor `https://token.actions.githubusercontent.com` com os seguintes valores exatos.
+
+| Claim | Valor |
+| --- | --- |
+| repository | `matheusIACreator/Langchain_Project` |
+| repository_id | `1107983970` |
+| event_name | `push` |
+| ref | `refs/heads/main` |
+| workflow_ref | `matheusIACreator/Langchain_Project/.github/workflows/ci-cd.yml@refs/heads/main` |
+
+O CLI usa `HF_OIDC_RESOURCE=spaces/Shinigami4242557/science-chat-api` para obter uma credencial temporária com escrita no Space. Mantenha o segredo `HF_TOKEN` de leitura no próprio Space para carregar o modelo restrito. O workflow dispensa esse segredo no GitHub.
 
 > **Nota**: Os arquivos binários do ChromaDB (`.bin`, `.sqlite3`) não podem ser versionados no HF Spaces. O `startup.sh` reconstrói o vector store automaticamente no primeiro boot.
 

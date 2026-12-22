@@ -12,9 +12,10 @@ sys.path.append(str(Path(__file__).resolve().parent.parent.parent))
 from langchain_huggingface import HuggingFacePipeline
 from langchain_core.documents import Document
 from transformers import AutoTokenizer, AutoModelForCausalLM, pipeline
-import torch
+from src.agents.corrective_rag import build_graph
 
 from config.settings import (
+    CHECKPOINT_DB,
     MODEL_NAME,
     MODEL_KWARGS,
     GENERATION_KWARGS,
@@ -25,14 +26,13 @@ from config.settings import (
 )
 from src.utils.language_detector import detect_user_language, get_language_name  # ← ADICIONAR
 from src.vectorstore import MultiCollectionVectorStore
+from src.memory.checkpoints import ConversationStore, WINDOW
 from src.memory.conversation_memory import GalileuConversationMemory
 from src.retrieval.topic_router import TopicRouter
 from src.retrieval.hybrid_retriever import MultiCollectionHybridRetriever
 from src.prompts.rag_prompts import (
     RAG_PROMPT,
-    format_docs,
     GREETING_RESPONSES,
-    OUT_OF_SCOPE_RESPONSE,
 )
 
 
@@ -41,10 +41,10 @@ class MultiFigureRAGChain:
     RAG Chain para múltiplas figuras históricas.
 
     Pipeline:
-        query → TopicRouter → MultiCollectionHybridRetriever → LLM → resposta
+        LangGraph → busca híbrida → avaliação → correção ou resposta
     """
 
-    def __init__(self):
+    def __init__(self, checkpoint_db: Path = CHECKPOINT_DB):
         print("\n" + "=" * 60)
         print("🚀 INICIALIZANDO MULTI-FIGURE RAG CHAIN v2.1")
         print("=" * 60 + "\n")
@@ -62,7 +62,7 @@ class MultiFigureRAGChain:
         )
 
         # 4. Memória conversacional
-        self.memory = GalileuConversationMemory(memory_type="window", k=5)
+        self.memory = GalileuConversationMemory(memory_type="window", k=WINDOW)
 
         # 5. LLM
         self.llm = self._setup_llm()
@@ -70,6 +70,14 @@ class MultiFigureRAGChain:
         # 6. Mapear collections disponíveis
         self.available_collections = self._parse_collections()
         self._print_available_figures()
+        self.graph = build_graph(
+            route=self.topic_router.route_query,
+            retrieve=self._retrieve_documents,
+            decide=self._decide,
+            generate=self._generate_answer,
+            abstain=self._abstain,
+        )
+        self.sessions = ConversationStore(checkpoint_db, self._run_turn)
 
         print("\n✅ Multi-Figure RAG Chain v2.1 pronta!")
 
@@ -138,7 +146,7 @@ class MultiFigureRAGChain:
     def _is_greeting(self, query: str) -> bool:
         greetings = ["oi", "olá", "ola", "hey", "opa", "bom dia", "boa tarde", "boa noite"]
         q = query.lower().strip()
-        return any(g in q for g in greetings) and len(q.split()) <= 3
+        return q.strip(" !?.,…") in greetings
 
     # ──────────────────────────────────────────
     # Retrieval (agora com HybridRetriever)
@@ -178,11 +186,14 @@ class MultiFigureRAGChain:
             for figure in figures
         ]
 
-    def _retrieve_documents(self, query: str, routing: Dict) -> List[Document]:
+    def _retrieve_documents(self, query: str, routing: Dict, *, broaden: bool = False) -> List[Document]:
         """
         Recupera documentos usando Hybrid Retrieval (BM25 + semântico + RRF).
         """
-        collections = self._resolve_collections({**routing, "query": query})
+        if broaden:
+            collections = [(p, f) for p, figures in self.available_collections.items() for f in figures]
+        else:
+            collections = self._resolve_collections({**routing, "query": query})
 
         if DEBUG:
             print(f"\n🔍 Retrieval Híbrido:")
@@ -217,93 +228,96 @@ class MultiFigureRAGChain:
         if DEBUG:
             print("\n📝 Gerando resposta...")
 
-        try:
-            response = self.llm.invoke(prompt)
-            # Extrair apenas a resposta gerada (após o marcador do prompt)
-            answer = response.split("**Sua resposta:**")[-1].strip()
-            return answer
-        except Exception as e:
-            return f"Desculpe, erro ao gerar resposta: {e}"
+        response = self.llm.invoke(prompt)
+        return response.split("**Sua resposta:**")[-1].strip()
 
-    # ──────────────────────────────────────────
-    # Interface pública
-    # ──────────────────────────────────────────
+    def _decide(self, instruction: str) -> str:
+        """Chamadas curtas e determinísticas ao modelo já carregado."""
+        tokenizer = self.llm.pipeline.tokenizer
+        if tokenizer.chat_template:
+            instruction = tokenizer.apply_chat_template(
+                [{"role": "user", "content": instruction}],
+                tokenize=False, add_generation_prompt=True,
+            )
+        return self.llm.invoke(instruction, pipeline_kwargs={
+            "max_new_tokens": 96, "do_sample": False, "repetition_penalty": 1.0,
+            "return_full_text": False,
+        })
 
-    def query(self, question: str) -> Dict[str, Any]:
-        """
-        Processa uma query completa.
+    @staticmethod
+    def _abstain(question: str) -> str:
+        messages = {
+            "pt": "Não encontrei evidências suficientes nos documentos para responder com segurança.",
+            "es": "No encontré evidencia suficiente en los documentos para responder.",
+            "fr": "Les documents ne contiennent pas assez d’informations pour répondre.",
+            "de": "Die Dokumente enthalten nicht genügend Informationen für eine Antwort.",
+            "it": "I documenti non contengono informazioni sufficienti per rispondere.",
+        }
+        return messages.get(detect_user_language(question),
+                            "I couldn't find enough evidence in the documents to answer.")
 
-        Returns:
-            Dict com: question, answer, source_documents,
-                      routing, collections_used, retrieval_mode
-        """
-        print(f"\n{'=' * 60}")
-        print(f"💬 Query: {question}")
-        print(f"{'=' * 60}")
+    def query(self, question: str, session_id: str | None = None, *,
+              history: list[tuple[str, str]] | None = None) -> Dict[str, Any]:
+        """Executa um turno. No Gradio o histórico visível é a fonte de memória."""
+        if session_id is not None:
+            return self.sessions.query(session_id, question)
+        return self._run_turn(question, history=history)
 
-        # Cumprimentos
+    def _run_turn(self, question: str, *, history) -> Dict[str, Any]:
         if self._is_greeting(question):
             import random
-            answer = random.choice(GREETING_RESPONSES)
             return {
-                "question": question,
-                "answer": answer,
-                "source_documents": [],
-                "is_greeting": True,
-                "retrieval_mode": "none",
+                "question": question, "answer": random.choice(GREETING_RESPONSES),
+                "source_documents": [], "is_greeting": True, "retrieval_mode": "none",
+                "status": "greeting", "retrieval_attempts": 0,
             }
 
-        # Memória
-        self.memory.add_user_message(question)
+        if history is not None:
+            previous = "\n".join(
+                f"Usuário: {q}\nAssistente: {a}" for q, a in history[-WINDOW:] if q and a
+            )
+        else:
+            memory = self.memory
+            previous = memory.get_formatted_history() if memory.get_chat_history() else ""
 
-        # Roteamento
-        routing = self.topic_router.route_query(question)
+        state = self.graph.invoke({"question": question, "history": previous})
+        if history is None:
+            memory.add_user_message(question)
+            memory.add_ai_message(state["answer"])
 
-        # Retrieval híbrido
-        docs = self._retrieve_documents(question, routing)
-
-        # Contexto e histórico
-        context = format_docs(docs)
-        chat_history = self.memory.get_formatted_history()
-
-        # Geração
-        answer = self._generate_answer(question, context, chat_history)
-
-        # Salvar na memória
-        self.memory.add_ai_message(answer)
-
-        result = {
+        docs = state["sources"]
+        return {
             "question": question,
-            "answer": answer,
+            "answer": state["answer"],
             "source_documents": docs,
-            "routing": routing,
+            "routing": state["routing"],
             "retrieval_mode": "hybrid (dense + BM25 + RRF)",
-            "collections_used": list(
-                set(doc.metadata.get("source_collection", "unknown") for doc in docs)
-            ),
+            "collections_used": sorted({d.metadata.get("source_collection", "unknown") for d in docs}),
+            "status": state["status"],
+            "retrieval_attempts": state["attempts"],
         }
 
-        if DEBUG:
-            print(f"\n✅ Resposta gerada!")
-            print(f"   Collections usadas: {result['collections_used']}")
-            print(f"   Modo: {result['retrieval_mode']}")
+    def chat(self, message: str, session_id: str | None = None) -> str:
+        return self.query(message, session_id)["answer"]
 
-        return result
-
-    def chat(self, message: str) -> str:
-        """Interface simplificada — retorna apenas a resposta."""
-        return self.query(message)["answer"]
-
-    def clear_conversation(self):
-        """Limpa histórico da conversa."""
+    def clear_conversation(self, session_id: str | None = None) -> bool:
+        if session_id is not None:
+            return self.sessions.delete(session_id)
         self.memory.clear_memory()
-        print("🗑️  Conversa reiniciada!")
+        return True
+
+    def close(self):
+        self.sessions.close()
 
     def get_stats(self) -> Dict:
         """Retorna estatísticas completas do sistema."""
         vs_stats = self.vectorstore_manager.get_stats()
         router_stats = self.topic_router.get_routing_stats()
         memory_stats = self.memory.get_memory_stats()
+        persisted = self.sessions.memory_stats()
+        for key in ("total_messages", "user_messages", "ai_messages", "interactions"):
+            memory_stats[key] += persisted[key]
+        memory_stats["is_full"] |= persisted["is_full"]
         hybrid_stats = self.hybrid_retriever.get_stats()
 
         return {

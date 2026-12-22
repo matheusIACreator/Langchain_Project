@@ -80,31 +80,42 @@ pytest tests/test_e2e.py -v
 
 ## 🏗️ Arquitetura
 
+### Stateful Corrective RAG com LangGraph
+
+A API e o Gradio usam a mesma `MultiFigureRAGChain`. O [grafo](src/agents/corrective_rag.py) mantém o estado de cada turno em `RAGState`. A pergunta original fica separada da consulta de busca para que uma reformulação não mude o pedido enviado à geração.
+
+```mermaid
+flowchart TD
+    A[Pergunta e histórico] --> B[Resolver referências]
+    B --> C[Topic Router]
+    C --> D[Busca híbrida no ChromaDB]
+    D --> E{Evidência suficiente?}
+    E -->|Sim| F[Gerar com os trechos aprovados]
+    E -->|Não, primeira busca| G[Reformular e ampliar para todas as coleções]
+    G --> C
+    E -->|Não, segunda busca| H[Informar falta de evidências]
 ```
-┌──────────────────────────────────────────────────────────────┐
-│                        Frontend (Next.js)                    │
-│              shadcn/ui · TypeScript · Vercel                 │
-└──────────────────────┬───────────────────────────────────────┘
-                       │ HTTP (POST /chat)
-┌──────────────────────▼───────────────────────────────────────┐
-│                   FastAPI Backend (HF Spaces)                │
-│                                                              │
-│  ┌─────────────┐   ┌──────────────────────────────────────┐  │
-│  │ Topic Router│──▶│     Hybrid Retriever                 │  │
-│  │             │   │  BM25 + Dense Embeddings + RRF       │  │
-│  └─────────────┘   └────────────────┬─────────────────────┘  │
-│                                     │                        │
-│                    ┌────────────────▼─────────────────────┐  │
-│                    │   MultiCollection ChromaDB           │  │
-│                    │  renaissance/ · enlightenment/       │  │
-│                    │  modern_era/                         │  │
-│                    └────────────────┬─────────────────────┘  │
-│                                     │                        │
-│  ┌──────────────────────────────────▼─────────────────────┐  │
-│  │   Llama 3.2 3B Instruct (QLoRA 4-bit, RTX 3050 4GB)   │  │
-│  └────────────────────────────────────────────────────────┘  │
-└──────────────────────────────────────────────────────────────┘
-```
+
+O mesmo modelo local avalia os trechos em lote. Uma lista vazia, saída inválida ou índice inexistente reprova o conjunto. A avaliação pode errar e acrescenta chamadas ao modelo. Não há busca externa. Os nós de roteamento e geração podem futuramente chamar subgrafos de especialistas.
+
+**Sessões e API.** Envie `{"message": "Quem foi Newton?"}` a `POST /chat`. Reutilize o `session_id` retornado na próxima pergunta, por exemplo `{"message": "Quando ele nasceu?", "session_id": "..."}`.
+
+#### Checkpoints de conversa com SQLite
+
+O [grafo de sessão](src/memory/checkpoints.py) usa o `session_id` como `thread_id` do LangGraph. No fim do turno, o `SqliteSaver` salva o contador de interações e a janela das últimas cinco perguntas e respostas. Cumprimentos não ocupam a janela. A consulta seguinte recupera o contexto automaticamente, inclusive após reiniciar a API. Os documentos recuperados ficam fora do checkpoint. O Gradio continua usando o histórico visível.
+
+- Instale as dependências de `requirements.txt`, incluindo `langgraph-checkpoint-sqlite`.
+- O arquivo padrão é `data/checkpoints/galileu.sqlite3`. A aplicação cria o diretório automaticamente. Para trocar o caminho, defina `GALILEU_CHECKPOINT_DB` no ambiente ou no `.env`.
+- Em Docker ou Spaces, monte um volume persistente com permissão de escrita e aponte a variável para um arquivo nesse volume, por exemplo `/data/galileu.sqlite3`. Recriar um contêiner sem volume pode apagar o banco. Use um único worker para evitar atualizações simultâneas da mesma sessão.
+- A janela limita o contexto enviado ao modelo. Checkpoints anteriores permanecem no banco até a exclusão por `DELETE /conversation/{session_id}`. O campo `active_sessions` conta sessões armazenadas. Proteja o arquivo e o identificador de sessão, pois a API não verifica a identidade do usuário.
+
+| status | retrieval_attempts | Fontes retornadas |
+| --- | --- | --- |
+| `greeting` | 0 | Nenhuma |
+| `answered` | 1 ou 2 | Somente trechos aprovados |
+| `insufficient_evidence` | 2 | Nenhuma |
+
+**Testes offline.** Com LangGraph 1.x, langgraph-checkpoint-sqlite, FastAPI, httpx e pytest instalados, execute `python -m pytest -o addopts= -q tests/test_corrective_rag.py`. Esses testes usam o grafo compilado com respostas simuladas e dispensam GPU, pesos e banco vetorial.
 
 ### Componentes Principais
 
